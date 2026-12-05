@@ -81,6 +81,26 @@ class WarningReaderTests(unittest.TestCase):
         self.assertNotIn("Ignore", frame)
         self.assertIsNone(session.handle_event("key\tenter"))
 
+    def test_unjoined_emoji_warning_does_not_approve_hidden_rows(self) -> None:
+        # A terminal can render these as two squares even when Unicode makes one cluster.
+        session = self.set_up_decision("⬛\u200d⬛" * 72)
+        frame = session.view(38, 9, color=False)
+        self.assertNotIn("Ignore", frame)
+        session.handle_event("key\tdown")
+        self.assertIsNone(session.handle_event("key\tenter"))
+        self.assertEqual(session.handle_event("key\tescape"), Decide("pending-1", False))
+
+    def test_caret_after_tab_and_standalone_mark_is_visible(self) -> None:
+        for mark in ("\ufe0f", "\u20e3"):
+            with self.subTest(mark=mark):
+                source = "A" * 31 + "\t" + mark
+                session = EditorSession(
+                    EditorDocument("manuscript/chapter.md", "Chapter", "manuscript", source, "rev1"),
+                )
+                session.handle_event("key\tend")
+                self.assertEqual(session.cursor, len(source))
+                self.assertIn("▏", session.view(40, 10, color=False))
+
     def test_standard_joined_emoji_are_single_edit_units(self) -> None:
         for emoji in ("🐈‍⬛", "🙂‍↔️"):
             with self.subTest(emoji=emoji):

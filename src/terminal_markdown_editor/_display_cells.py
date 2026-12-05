@@ -11,6 +11,7 @@ from ._buffer import groups
 
 
 _PICTOGRAPH = regex.compile(r"\p{Extended_Pictographic}")
+_EMOJI = regex.compile(r"\p{Emoji}")
 
 
 def printable(text: str) -> str:
@@ -23,6 +24,14 @@ def printable(text: str) -> str:
 
 
 def _grapheme_width(grapheme: str) -> int:
+    # A terminal or its font may render a ZWJ cluster as separate glyphs.
+    # Use the unjoined width to keep frame bounds and warning pages conservative.
+    if "\u200d" in grapheme:
+        return sum(_component_width(part) for part in grapheme.split("\u200d"))
+    return _component_width(grapheme)
+
+
+def _component_width(grapheme: str) -> int:
     normalized = unicodedata.normalize("NFC", grapheme)
     bases = [
         char for char in normalized
@@ -32,14 +41,17 @@ def _grapheme_width(grapheme: str) -> int:
     modifiers = sum("\U0001f3fb" <= char <= "\U0001f3ff" for char in grapheme)
     if not bases:
         return 2 * modifiers
-    cells = [2 if unicodedata.east_asian_width(char) in {"F", "W"} else 1 for char in bases]
-    pictographic = all(_PICTOGRAPH.fullmatch(char) for char in bases)
-    total = max(cells) if "\u200d" in grapheme and pictographic else sum(cells)
-    if "\ufe0f" in grapheme or "\u20e3" in grapheme or (
-        len(bases) == 2 and all("\U0001f1e6" <= char <= "\U0001f1ff" for char in bases)
+    total = sum(2 if unicodedata.east_asian_width(char) in {"F", "W"} else 1 for char in bases)
+    base = bases[0]
+    # Tab expansion produces spaces that can acquire a standalone selector
+    # during final clipping. Only an eligible base can use an emoji variant.
+    if (
+        ("\ufe0f" in grapheme and _EMOJI.fullmatch(base))
+        or ("\u20e3" in grapheme and base in "#*0123456789")
+        or (len(bases) == 2 and all("\U0001f1e6" <= char <= "\U0001f1ff" for char in bases))
     ):
         total = max(total, 2)
-    if modifiers and pictographic:
+    if modifiers and all(_PICTOGRAPH.fullmatch(char) for char in bases):
         total = max(total, 2)
         modifiers = max(0, modifiers - len(bases))
     return total + 2 * modifiers

@@ -103,7 +103,7 @@ class Buffer:
         if not selecting:
             self.anchor = None
         if key in {"left", "right"}:
-            self.cursor = self._adjacent(-1 if key == "left" else 1)
+            self.cursor = self._adjacent(-1 if key == "left" else 1, cache=True)
             self._preferred_column = None
         elif key in {"up", "down", "page_up", "page_down"}:
             steps = {"up": -1, "down": 1, "page_up": -page, "page_down": page}
@@ -146,23 +146,36 @@ class Buffer:
             return position
         if position > end:
             return end if delta < 0 else end + len(ending)
-        offsets = self._offsets(line)
-        index = bisect_left(offsets, position)
-        if delta < 0 and offsets[index] != position:
-            index -= 1
-        return offsets[index]
+        return self._line_boundary(line, position, delta)
 
-    def _adjacent(self, delta: int) -> int:
+    def _line_boundary(self, line: int, position: int, delta: int, *, cache: bool = False) -> int:
+        """Find a boundary within a line, scanning only the needed prefix for edits."""
+        if self.text.isascii():
+            return position
+        offsets = self._offsets(line) if cache else self._offset_cache.get(line)
+        if offsets is not None:
+            index = bisect_left(offsets, position) if delta > 0 else bisect_right(offsets, position) - 1
+            return offsets[index]
+        start, end, _ = self.lines()[line]
+        previous = start
+        if position == start or position == end:
+            return position
+        for match in _GRAPHEME.finditer(self.text, start, end):
+            boundary = match.end()
+            if boundary >= position:
+                return boundary if delta > 0 or boundary == position else previous
+            previous = boundary
+        return end
+
+    def _adjacent(self, delta: int, *, cache: bool = False) -> int:
         line = self.line_index()
         lines = self.lines()
         start, end, ending = lines[line]
         if delta < 0 and self.cursor == start:
             return lines[line - 1][1] if line else start
-        if delta > 0 and self.cursor == end:
+        if delta > 0 and self.cursor >= end:
             return end + len(ending)
-        offsets = self._offsets(line)
-        index = bisect_left(offsets, self.cursor) - 1 if delta < 0 else bisect_right(offsets, self.cursor)
-        return offsets[min(index, len(offsets) - 1)]
+        return self._line_boundary(line, self.cursor + delta, delta, cache=cache)
 
     def _move_vertical(self, step: int) -> None:
         lines = self.lines()
