@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from ._contracts import EditorHost, EditorReply, EditorTerminal, ReplyStatus
+from ._render import _source_picker_fits
 from ._session import EditorSession
 
 
@@ -12,23 +13,31 @@ def run_editor(terminal: EditorTerminal, session: EditorSession, host: EditorHos
     session.closed = False
     last_frame: str | None = None
 
-    def present() -> None:
+    def present() -> tuple[int, int]:
         nonlocal last_frame
         columns, rows = terminal.terminal_size()
         frame = session.view(columns, rows, color=terminal.color_enabled())
         if frame != last_frame:
             terminal.present(frame)
             last_frame = frame
+        return columns, rows
 
     try:
         while not session.closed:
-            present()
+            columns, rows = present()
             try:
                 event = terminal.read_event()
             except EOFError:
                 event = None
             except KeyboardInterrupt:
                 event = "key\tinterrupt"
+            if (
+                session.dialog is not None
+                and session.dialog.kind == "sources"
+                and event in ("key\tenter", "text\t ")
+                and not _source_picker_fits(columns, rows)
+            ):
+                continue
             request = session.handle_event(event)
             if request is None:
                 continue

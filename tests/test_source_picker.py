@@ -1,6 +1,7 @@
 import unittest
+from unittest.mock import Mock
 
-from terminal_markdown_editor import EditorDocument, EditorSession, SourceScope
+from terminal_markdown_editor import EditorDocument, EditorSession, SourceScope, run_editor
 
 
 class CompactSourcePickerTests(unittest.TestCase):
@@ -22,6 +23,26 @@ class CompactSourcePickerTests(unittest.TestCase):
         session.handle_event("key\tenter")
 
         self.assertEqual(session.selected_sources, (west, east))
+
+    def test_short_terminal_requires_resize_before_source_selection(self) -> None:
+        source = SourceScope("references/outline.md", 2, 8)
+        session = EditorSession(
+            EditorDocument("manuscript/chapter.md", "Chapter", "manuscript", "Draft", "rev1"),
+            sources=(source,),
+        )
+        terminal = Mock()
+        terminal.terminal_size.return_value = (38, 8)
+        terminal.color_enabled.return_value = False
+        terminal.read_event.side_effect = ("key\tf6", "text\t ", "key\tenter", "key\tescape", None)
+        host = Mock()
+
+        self.assertIs(run_editor(terminal, session, host), session)
+
+        frames = [call.args[0] for call in terminal.present.call_args_list]
+        self.assertTrue(any("Resize to choose sources" in frame for frame in frames))
+        self.assertEqual(session.selected_sources, ())
+        host.handle.assert_not_called()
+        terminal.close_view.assert_called_once_with()
 
     def assert_source_frame(self, frame: str, source: SourceScope) -> None:
         self.assertIn("…chronology-details-west.doc.md", frame)

@@ -69,6 +69,10 @@ def _padded(text: str, width: int) -> str:
     return text + " " * max(0, width - _width(text))
 
 
+def _source_picker_fits(columns: int, rows: int) -> bool:
+    return columns >= 38 and rows >= 11
+
+
 def editor_frame(editor: EditorSession, columns: int, rows: int, *, color: bool) -> str:
     width = max(1, columns - 1)
     document = editor.document
@@ -94,10 +98,13 @@ def editor_frame(editor: EditorSession, columns: int, rows: int, *, color: bool)
     status = editor.message or f"{specialist} · {len(editor.selected_sources)} selected sources"
     if editor.status is not ReplyStatus.COMPLETED:
         status = f"{editor.status.value.replace('_', ' ')} · {status}"
-    body = (
-        _modal(editor, editor.dialog, width, body_height)
-        if editor.dialog is not None else _writing_area(editor, width, body_height)
-    )
+    if editor.dialog is not None and editor.dialog.kind == "sources" and not _source_picker_fits(columns, rows):
+        body = [_clip("Resize to choose sources", width), _clip("Esc cancel", width)][:body_height]
+    else:
+        body = (
+            _modal(editor, editor.dialog, width, body_height)
+            if editor.dialog is not None else _writing_area(editor, width, body_height)
+        )
     frame = [_decorate(_clip(context, width), 1, color=color), *body]
     if rows > 2:
         frame.extend(_clip(line, width) for line in (*shortcuts, status))
