@@ -81,6 +81,27 @@ class WarningReaderTests(unittest.TestCase):
         self.assertNotIn("Ignore", frame)
         self.assertIsNone(session.handle_event("key\tenter"))
 
+    def test_standard_joined_emoji_are_single_edit_units(self) -> None:
+        for emoji in ("🐈‍⬛", "🙂‍↔️"):
+            with self.subTest(emoji=emoji):
+                session = EditorSession(
+                    EditorDocument("manuscript/chapter.md", "Chapter", "manuscript", emoji, "rev1"),
+                )
+                session.handle_event("key\tend")
+                session.handle_event("key\tbackspace")
+                self.assertEqual(session.text, "")
+
+    def test_selection_from_inside_joined_glyph_removes_whole_visible_selection(self) -> None:
+        session = EditorSession(
+            EditorDocument("manuscript/chapter.md", "Chapter", "manuscript", "🚀", "rev1"),
+        )
+        for character in ("👩", "\u200d"):
+            session.handle_event(f"text\t{character}")
+        session.handle_event("key\tshift_right")
+        self.assertEqual(session.selection, (0, 3))
+        session.handle_event("key\tdelete")
+        self.assertEqual(session.text, "")
+
     def test_delete_between_line_endings_preserves_a_valid_cursor(self) -> None:
         session = EditorSession(
             EditorDocument("manuscript/chapter.md", "Chapter", "manuscript", "A\rB\nC", "rev1"),

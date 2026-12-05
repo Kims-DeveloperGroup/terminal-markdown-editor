@@ -5,7 +5,12 @@ from __future__ import annotations
 import unicodedata
 from collections.abc import Iterator
 
-from ._buffer import emoji_symbol, groups
+import regex
+
+from ._buffer import groups
+
+
+_PICTOGRAPH = regex.compile(r"\p{Extended_Pictographic}")
 
 
 def printable(text: str) -> str:
@@ -18,8 +23,9 @@ def printable(text: str) -> str:
 
 
 def _grapheme_width(grapheme: str) -> int:
+    normalized = unicodedata.normalize("NFC", grapheme)
     bases = [
-        char for char in grapheme
+        char for char in normalized
         if unicodedata.category(char) not in {"Mn", "Mc", "Me", "Cf"}
         and not "\U0001f3fb" <= char <= "\U0001f3ff"
     ]
@@ -27,7 +33,7 @@ def _grapheme_width(grapheme: str) -> int:
     if not bases:
         return 2 * modifiers
     cells = [2 if unicodedata.east_asian_width(char) in {"F", "W"} else 1 for char in bases]
-    pictographic = all(emoji_symbol(char) for char in bases)
+    pictographic = all(_PICTOGRAPH.fullmatch(char) for char in bases)
     total = max(cells) if "\u200d" in grapheme and pictographic else sum(cells)
     if "\ufe0f" in grapheme or "\u20e3" in grapheme or (
         len(bases) == 2 and all("\U0001f1e6" <= char <= "\U0001f1ff" for char in bases)

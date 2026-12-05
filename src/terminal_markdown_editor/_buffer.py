@@ -3,57 +3,22 @@
 from __future__ import annotations
 
 import re
-import unicodedata
 from bisect import bisect_left, bisect_right
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 
+import regex
+
 
 _ENDING = re.compile(r"\r\n|\r|\n")
-_JOINER = "\u200d"
-
-
-def _regional(char: str) -> bool:
-    return "\U0001f1e6" <= char <= "\U0001f1ff"
-
-
-def _extend(char: str) -> bool:
-    return unicodedata.category(char) in {"Mn", "Mc", "Me"} or "\U0001f3fb" <= char <= "\U0001f3ff"
-
-
-def emoji_symbol(char: str) -> bool:
-    code = ord(char)
-    return not _regional(char) and not _extend(char) and (
-        0x1F000 <= code <= 0x1FAFF or 0x2300 <= code <= 0x27FF or char in "©®‼⁉™ℹ"
-    )
+_GRAPHEME = regex.compile(r"\X")
+_CACHED_LINES = 4
 
 
 def groups(text: str) -> Iterator[tuple[int, int]]:
-    """Yield indivisible edit spans for newlines and common compound glyphs."""
-    i = 0
-    while i < len(text):
-        start = i
-        char = text[i]
-        i += 1
-        if char in "\r\n":
-            if char == "\r" and i < len(text) and text[i] == "\n":
-                i += 1
-            yield start, i
-            continue
-        if _regional(char) and i < len(text) and _regional(text[i]):
-            i += 1
-        pictographic = emoji_symbol(char)
-        while i < len(text):
-            if _extend(text[i]):
-                i += 1
-            elif text[i] == _JOINER:
-                i += 1
-                if not pictographic or i == len(text) or not emoji_symbol(text[i]):
-                    break
-                i += 1
-            else:
-                break
-        yield start, i
+    """Yield the original text offsets of Unicode extended grapheme clusters."""
+    for match in _GRAPHEME.finditer(text):
+        yield match.span()
 
 
 def document_line_count(text: str) -> int:
@@ -75,6 +40,7 @@ class Buffer:
     _preferred_column: int | None = None
     _lines: list[tuple[int, int, str]] = field(default_factory=list, init=False, repr=False)
     _starts: list[int] = field(default_factory=list, init=False, repr=False)
+    _offset_cache: dict[int, tuple[int, ...]] = field(default_factory=dict, init=False, repr=False)
 
     def __post_init__(self) -> None:
         self.saved = self.text
@@ -87,7 +53,8 @@ class Buffer:
     def selection(self) -> tuple[int, int] | None:
         if self.anchor is None or self.cursor == self.anchor:
             return None
-        return min(self.anchor, self.cursor), max(self.anchor, self.cursor)
+        first, last = sorted((self.anchor, self.cursor))
+        return self._boundary(first, -1), self._boundary(last, 1)
 
     def lines(self) -> list[tuple[int, int, str]]:
         if not self._lines:
@@ -100,31 +67,29 @@ class Buffer:
         return self._lines
 
     def line_index(self) -> int:
-        self.lines()
-        return bisect_right(self._starts, self.cursor) - 1
+        return self._line_at(self.cursor)
 
     def replace_selection(self, value: str) -> None:
         start, end = self.selection or (self.cursor, self.cursor)
         self.text = self.text[:start] + value + self.text[end:]
         self._lines.clear()
         self._starts.clear()
+        self._offset_cache.clear()
         self.cursor = start + len(value)
-        # The edit can join previously separate CR and LF characters or glyphs.
-        line_start, line_end, ending = self.lines()[self.line_index()]
-        if self.cursor > line_end:
-            self.cursor = line_end + len(ending)
-        elif not value and line_start < self.cursor < line_end:
-            for left, right in groups(self.text[line_start:line_end]):
-                if line_start + right >= self.cursor:
-                    if line_start + left < self.cursor:
-                        self.cursor = line_start + right
-                    break
+        if 0 < self.cursor < len(self.text) and self.text[self.cursor - 1:self.cursor + 1] == "\r\n":
+            self.cursor += 1
+        elif not value:
+            self.cursor = self._boundary(self.cursor, 1)
+        # While text arrives one code point at a time, keep its exact insertion site.
+        # Movement and selection resolve an interior site before acting on a grapheme.
         self.anchor = None
         self._preferred_column = None
 
     def newline(self, text: str = "") -> None:
+        selection = self.selection
+        position = self.cursor if selection is None else selection[0]
         lines = self.lines()
-        _, _, ending = lines[self.line_index()]
+        _, _, ending = lines[self._line_at(position)]
         preferred = ending or next((line[2] for line in lines if line[2]), "\n")
         self.replace_selection(text + preferred)
 
@@ -134,9 +99,8 @@ class Buffer:
         self.replace_selection("")
 
     def move(self, key: str, *, selecting: bool = False, page: int = 8) -> None:
-        if selecting and self.anchor is None:
-            self.anchor = self.cursor
-        elif not selecting:
+        origin = self.cursor
+        if not selecting:
             self.anchor = None
         if key in {"left", "right"}:
             self.cursor = self._adjacent(-1 if key == "left" else 1)
@@ -148,6 +112,8 @@ class Buffer:
             start, end, _ = self.lines()[self.line_index()]
             self.cursor = start if key in {"home", "ctrl_a"} else end
             self._preferred_column = None
+        if selecting and self.anchor is None and self.cursor != origin:
+            self.anchor = self._boundary(origin, -1 if self.cursor > origin else 1)
 
     def delete_line_part(self, key: str) -> None:
         if self.selection is None:
@@ -159,28 +125,50 @@ class Buffer:
                 self.anchor = start if key == "ctrl_u" else end
         self.replace_selection("")
 
+    def _line_at(self, position: int) -> int:
+        self.lines()
+        return bisect_right(self._starts, position) - 1
+
+    def _offsets(self, line: int) -> tuple[int, ...]:
+        cached = self._offset_cache.get(line)
+        if cached is None:
+            start, end, _ = self.lines()[line]
+            cached = (start, *(match.end() for match in _GRAPHEME.finditer(self.text, start, end)))
+            if len(self._offset_cache) == _CACHED_LINES:
+                del self._offset_cache[next(iter(self._offset_cache))]
+            self._offset_cache[line] = cached
+        return cached
+
+    def _boundary(self, position: int, delta: int) -> int:
+        line = self._line_at(position)
+        start, end, ending = self.lines()[line]
+        if position == start or position == end:
+            return position
+        if position > end:
+            return end if delta < 0 else end + len(ending)
+        offsets = self._offsets(line)
+        index = bisect_left(offsets, position)
+        if delta < 0 and offsets[index] != position:
+            index -= 1
+        return offsets[index]
+
     def _adjacent(self, delta: int) -> int:
-        lines = self.lines()
         line = self.line_index()
+        lines = self.lines()
         start, end, ending = lines[line]
         if delta < 0 and self.cursor == start:
             return lines[line - 1][1] if line else start
         if delta > 0 and self.cursor == end:
             return end + len(ending)
-        for left, right in groups(self.text[start:end]):
-            if start + right >= self.cursor and delta < 0:
-                return start + left
-            if start + right > self.cursor and delta > 0:
-                return start + right
-        return self.cursor
+        offsets = self._offsets(line)
+        index = bisect_left(offsets, self.cursor) - 1 if delta < 0 else bisect_right(offsets, self.cursor)
+        return offsets[min(index, len(offsets) - 1)]
 
     def _move_vertical(self, step: int) -> None:
         lines = self.lines()
         current = self.line_index()
-        start, _, _ = lines[current]
         if self._preferred_column is None:
-            self._preferred_column = sum(1 for _ in groups(self.text[start:self.cursor]))
+            self._preferred_column = bisect_right(self._offsets(current), self.cursor) - 1
         target = min(max(0, current + step), len(lines) - 1)
-        start, end, _ = lines[target]
-        positions = [0, *(right for _, right in groups(self.text[start:end]))]
-        self.cursor = start + positions[min(self._preferred_column, len(positions) - 1)]
+        offsets = self._offsets(target)
+        self.cursor = offsets[min(self._preferred_column, len(offsets) - 1)]
