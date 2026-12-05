@@ -21,6 +21,13 @@ def _extend(char: str) -> bool:
     return unicodedata.category(char) in {"Mn", "Mc", "Me"} or "\U0001f3fb" <= char <= "\U0001f3ff"
 
 
+def emoji_symbol(char: str) -> bool:
+    code = ord(char)
+    return not _regional(char) and not _extend(char) and (
+        0x1F000 <= code <= 0x1FAFF or 0x2300 <= code <= 0x27FF or char in "©®‼⁉™ℹ"
+    )
+
+
 def groups(text: str) -> Iterator[tuple[int, int]]:
     """Yield indivisible edit spans for newlines and common compound glyphs."""
     i = 0
@@ -35,11 +42,15 @@ def groups(text: str) -> Iterator[tuple[int, int]]:
             continue
         if _regional(char) and i < len(text) and _regional(text[i]):
             i += 1
+        pictographic = emoji_symbol(char)
         while i < len(text):
             if _extend(text[i]):
                 i += 1
-            elif text[i] == _JOINER and i + 1 < len(text) and text[i + 1] not in "\r\n":
-                i += 2
+            elif text[i] == _JOINER:
+                i += 1
+                if not pictographic or i == len(text) or not emoji_symbol(text[i]):
+                    break
+                i += 1
             else:
                 break
         yield start, i
@@ -102,7 +113,7 @@ class Buffer:
         line_start, line_end, ending = self.lines()[self.line_index()]
         if self.cursor > line_end:
             self.cursor = line_end + len(ending)
-        elif line_start < self.cursor < line_end:
+        elif not value and line_start < self.cursor < line_end:
             for left, right in groups(self.text[line_start:line_end]):
                 if line_start + right >= self.cursor:
                     if line_start + left < self.cursor:
@@ -111,11 +122,11 @@ class Buffer:
         self.anchor = None
         self._preferred_column = None
 
-    def newline(self) -> None:
+    def newline(self, text: str = "") -> None:
         lines = self.lines()
         _, _, ending = lines[self.line_index()]
         preferred = ending or next((line[2] for line in lines if line[2]), "\n")
-        self.replace_selection(preferred)
+        self.replace_selection(text + preferred)
 
     def delete(self, backwards: bool) -> None:
         if self.selection is None:

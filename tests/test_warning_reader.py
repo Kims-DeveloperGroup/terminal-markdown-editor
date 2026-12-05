@@ -55,6 +55,32 @@ class WarningReaderTests(unittest.TestCase):
         self.assertIsNone(session.handle_event("key\tenter"))
         self.assertEqual(session.handle_event("key\tescape"), Decide("pending-1", False))
 
+    def test_separate_emoji_joiner_events_insert_before_existing_text(self) -> None:
+        session = EditorSession(
+            EditorDocument("manuscript/chapter.md", "Chapter", "manuscript", "A", "rev1"),
+        )
+        for character in ("👩", "\u200d", "🚀"):
+            session.handle_event(f"text\t{character}")
+
+        self.assertEqual(session.text, "👩‍🚀A")
+        self.assertEqual(session.cursor, 3)
+
+    def test_literal_line_keeps_existing_joined_glyph_together(self) -> None:
+        session = EditorSession(
+            EditorDocument("manuscript/chapter.md", "Chapter", "manuscript", "🇰🇷 plan", "rev1"),
+        )
+        session.handle_event("line\t🇺")
+
+        self.assertEqual(session.text, "🇺\n🇰🇷 plan")
+        self.assertEqual(session.cursor, 2)
+
+    def test_skin_tone_emoji_warning_does_not_approve_hidden_rows(self) -> None:
+        warning = "\n".join(("✌🏽" * 37) for _ in range(4))
+        session = self.set_up_decision(warning)
+        frame = session.view(38, 9, color=False)
+        self.assertNotIn("Ignore", frame)
+        self.assertIsNone(session.handle_event("key\tenter"))
+
     def test_delete_between_line_endings_preserves_a_valid_cursor(self) -> None:
         session = EditorSession(
             EditorDocument("manuscript/chapter.md", "Chapter", "manuscript", "A\rB\nC", "rev1"),

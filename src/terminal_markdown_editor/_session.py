@@ -113,9 +113,11 @@ class EditorSession:
         if self.dialog is not None:
             return self._dialog_event(action, argument if delimiter else "")
         if action in {"line", "text"} and delimiter:
-            self.buffer.replace_selection(_editable_text(argument))
+            value = _editable_text(argument)
             if action == "line":
-                self.buffer.newline()
+                self.buffer.newline(value)
+            else:
+                self.buffer.replace_selection(value)
         elif action == "key" and delimiter:
             return self._key(argument)
         return None

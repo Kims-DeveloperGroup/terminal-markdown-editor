@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Iterable
+from itertools import chain
 from typing import TYPE_CHECKING
 
 from ._buffer import groups
@@ -90,22 +92,18 @@ def _editor_rows(editor: EditorSession, width: int, height: int) -> list[str]:
     content_width = max(1, width - prefix_width)
     first, last, ending = lines[current]
     selection = buffer.selection
-    focused_tokens = tuple(_line_tokens(buffer.text[first:last], first, ending, buffer.cursor, selection, True))
-    cursor_column = 0
-    for token, is_caret in focused_tokens:
-        if is_caret:
-            break
-        cursor_column += _width(token)
-    buffer.horizontal = min(max(0, buffer.horizontal, cursor_column - content_width + 1), cursor_column)
+    focused_tokens = _line_tokens(buffer.text[first:last], first, ending, buffer.cursor, selection, True)
+    buffer.horizontal, visible_focus = _focused_window(focused_tokens, buffer.horizontal, content_width)
     output = []
     for index, (start, stop, newline) in enumerate(
         lines[buffer.first_line:buffer.first_line + height], start=buffer.first_line
     ):
         prefix = f"{index + 1:>{prefix_width - 2}} {'>' if index == current else ' '}" if prefix_width else ""
-        tokens = focused_tokens if index == current else _line_tokens(
-            buffer.text[start:stop], start, newline, buffer.cursor, selection, False
+        visible = visible_focus if index == current else _window(
+            _line_tokens(buffer.text[start:stop], start, newline, buffer.cursor, selection, False),
+            buffer.horizontal,
+            content_width,
         )
-        visible = _window(tokens, buffer.horizontal, content_width)
         output.append(_clip(prefix + visible, width))
     return output + [""] * max(0, height - len(output))
 
@@ -116,11 +114,11 @@ def _line_tokens(
 ) -> Iterable[tuple[str, bool]]:
     selected = False
     for left, right in groups(line):
-        next_selected = selection is not None and selection[0] <= start + left < selection[1]
+        next_selected = selection is not None and start + right > selection[0] and start + left < selection[1]
         if selected != next_selected:
             yield ("⟦" if next_selected else "⟧"), False
             selected = next_selected
-        if focused and cursor == start + left:
+        if focused and start + left <= cursor < start + right:
             yield "▏", True
         yield _printable(line[left:right]), False
     line_end = start + len(line)
@@ -132,6 +130,33 @@ def _line_tokens(
     if newline_selected:
         yield "↵", False
         yield "⟧", False
+
+
+def _focused_window(
+    tokens: Iterable[tuple[str, bool]], horizontal: int, width: int,
+) -> tuple[int, str]:
+    """Scan to the caret while retaining only the prefix that can remain visible."""
+    remaining = iter(tokens)
+    preceding: deque[tuple[int, str, int]] = deque()
+    caret_column = 0
+    for value, is_caret in remaining:
+        if is_caret:
+            break
+        span = _width(value)
+        preceding.append((caret_column, value, span))
+        caret_column += span
+        while preceding and preceding[0][0] + preceding[0][2] <= caret_column - width + 1:
+            preceding.popleft()
+    last = preceding[-1] if preceding else None
+    keep_marker = int(width >= 2 and last is not None and last[1] in {"⟦", "⟧"})
+    horizontal = min(max(0, horizontal, caret_column - width + 1), caret_column - keep_marker)
+    first = preceding[0][0] if preceding else caret_column
+    visible = _window(
+        chain(((text, False) for _, text, _ in preceding), (("▏", True),), remaining),
+        horizontal - first,
+        width,
+    )
+    return horizontal, visible
 
 
 def _window(tokens: Iterable[tuple[str, bool]], start: int, width: int) -> str:

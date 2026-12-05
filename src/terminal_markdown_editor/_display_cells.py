@@ -5,7 +5,7 @@ from __future__ import annotations
 import unicodedata
 from collections.abc import Iterator
 
-from ._buffer import groups
+from ._buffer import emoji_symbol, groups
 
 
 def printable(text: str) -> str:
@@ -17,29 +17,26 @@ def printable(text: str) -> str:
     )
 
 
-def _emoji_symbol(char: str) -> bool:
-    code = ord(char)
-    return 0x1F000 <= code <= 0x1FAFF or 0x2300 <= code <= 0x27FF or char in "©®‼⁉™ℹ"
-
-
 def _grapheme_width(grapheme: str) -> int:
     bases = [
         char for char in grapheme
         if unicodedata.category(char) not in {"Mn", "Mc", "Me", "Cf"}
         and not "\U0001f3fb" <= char <= "\U0001f3ff"
     ]
+    modifiers = sum("\U0001f3fb" <= char <= "\U0001f3ff" for char in grapheme)
     if not bases:
-        # A standalone skin-tone modifier is an emoji rather than an attached mark.
-        return 2 if any("\U0001f3fb" <= char <= "\U0001f3ff" for char in grapheme) else 0
+        return 2 * modifiers
+    cells = [2 if unicodedata.east_asian_width(char) in {"F", "W"} else 1 for char in bases]
+    pictographic = all(emoji_symbol(char) for char in bases)
+    total = max(cells) if "\u200d" in grapheme and pictographic else sum(cells)
     if "\ufe0f" in grapheme or "\u20e3" in grapheme or (
         len(bases) == 2 and all("\U0001f1e6" <= char <= "\U0001f1ff" for char in bases)
     ):
-        return 2
-    cells = [2 if unicodedata.east_asian_width(char) in {"F", "W"} else 1 for char in bases]
-    # ZWJ is preserved even for non-emoji text, where it does not combine visible bases.
-    if "\u200d" in grapheme and all(_emoji_symbol(char) for char in bases):
-        return max(cells)
-    return sum(cells)
+        total = max(total, 2)
+    if modifiers and pictographic:
+        total = max(total, 2)
+        modifiers = max(0, modifiers - len(bases))
+    return total + 2 * modifiers
 
 
 def width(text: str) -> int:
