@@ -13,6 +13,7 @@ import regex
 _ENDING = re.compile(r"\r\n|\r|\n")
 _GRAPHEME = regex.compile(r"\X")
 _CACHED_LINES = 4
+_CACHED_BOUNDARIES = 8
 
 
 def groups(text: str) -> Iterator[tuple[int, int]]:
@@ -41,6 +42,7 @@ class Buffer:
     _lines: list[tuple[int, int, str]] = field(default_factory=list, init=False, repr=False)
     _starts: list[int] = field(default_factory=list, init=False, repr=False)
     _offset_cache: dict[int, tuple[int, ...]] = field(default_factory=dict, init=False, repr=False)
+    _boundary_cache: dict[int, tuple[int, int]] = field(default_factory=dict, init=False, repr=False)
 
     def __post_init__(self) -> None:
         self.saved = self.text
@@ -75,6 +77,7 @@ class Buffer:
         self._lines.clear()
         self._starts.clear()
         self._offset_cache.clear()
+        self._boundary_cache.clear()
         self.cursor = start + len(value)
         if 0 < self.cursor < len(self.text) and self.text[self.cursor - 1:self.cursor + 1] == "\r\n":
             self.cursor += 1
@@ -150,22 +153,27 @@ class Buffer:
 
     def _line_boundary(self, line: int, position: int, delta: int, *, cache: bool = False) -> int:
         """Find a boundary within a line, scanning only the needed prefix for edits."""
-        if self.text.isascii():
+        start, end, _ = self.lines()[line]
+        # Adjacent ASCII characters break here. CRLF is outside the line body.
+        if position == start or position == end or self.text[position - 1:position + 1].isascii():
             return position
         offsets = self._offsets(line) if cache else self._offset_cache.get(line)
         if offsets is not None:
             index = bisect_left(offsets, position) if delta > 0 else bisect_right(offsets, position) - 1
             return offsets[index]
-        start, end, _ = self.lines()[line]
-        previous = start
-        if position == start or position == end:
-            return position
-        for match in _GRAPHEME.finditer(self.text, start, end):
-            boundary = match.end()
-            if boundary >= position:
-                return boundary if delta > 0 or boundary == position else previous
-            previous = boundary
-        return end
+        bounds = self._boundary_cache.get(position)
+        if bounds is None:
+            for match in _GRAPHEME.finditer(self.text, start, end):
+                if match.end() >= position:
+                    first = match.end() if match.end() == position else match.start()
+                    bounds = (first, match.end())
+                    break
+            if bounds is None:
+                return end
+            if len(self._boundary_cache) == _CACHED_BOUNDARIES:
+                del self._boundary_cache[next(iter(self._boundary_cache))]
+            self._boundary_cache[position] = bounds
+        return bounds[1 if delta > 0 else 0]
 
     def _adjacent(self, delta: int, *, cache: bool = False) -> int:
         line = self.line_index()
