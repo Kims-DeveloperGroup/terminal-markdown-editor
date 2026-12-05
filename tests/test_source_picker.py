@@ -1,0 +1,34 @@
+import unittest
+
+from terminal_markdown_editor import EditorDocument, EditorSession, SourceScope
+
+
+class CompactSourcePickerTests(unittest.TestCase):
+    def test_long_common_prefixes_show_exact_focused_path_and_scope(self) -> None:
+        directory = "references/long-common-prefix/rules-and-research/"
+        west = SourceScope(directory + "additional-chronology-details-west.doc.md", 2, 8)
+        east = SourceScope(directory + "additional-chronology-details-east.doc.md", 13, 20)
+        session = EditorSession(
+            EditorDocument("manuscript/chapter.md", "Chapter", "manuscript", "Draft", "rev1"),
+            sources=(west, east),
+        )
+
+        session.handle_event("key\tf6")
+        self.assert_source_frame(session.view(38, 18, color=False), west)
+        session.handle_event("text\t ")
+        session.handle_event("key\tdown")
+        self.assert_source_frame(session.view(38, 18, color=False), east)
+        session.handle_event("text\t ")
+        session.handle_event("key\tenter")
+
+        self.assertEqual(session.selected_sources, (west, east))
+
+    def assert_source_frame(self, frame: str, source: SourceScope) -> None:
+        self.assertIn("…chronology-details-west.doc.md", frame)
+        self.assertIn("…chronology-details-east.doc.md", frame)
+        scope = f"Saved lines {source.start_line}–{source.end_line}"
+        self.assertIn(scope, frame)
+        self.assertIn("Esc cancel", frame)
+        detail = frame.split(scope, 1)[1].split("Space mark", 1)[0]
+        self.assertIn(source.path, "".join(detail.splitlines()))
+        self.assertNotIn("\x1b", frame)

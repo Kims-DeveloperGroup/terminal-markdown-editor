@@ -181,6 +181,8 @@ def _window(tokens: Iterable[tuple[str, bool]], start: int, width: int) -> str:
 def _modal(editor: EditorSession, dialog: Dialog, width: int, height: int) -> list[str]:
     if dialog.kind == "advice":
         return _advice_modal(editor, dialog, width, height)
+    if dialog.kind == "sources":
+        return _source_modal(editor, dialog, width, height)
     result = [_clip(dialog.title, width)]
     if dialog.kind in {"ask", "range"}:
         prompt_rows = list(_wrap("> " + dialog.text + "▏", width))
@@ -194,12 +196,62 @@ def _modal(editor: EditorSession, dialog: Dialog, width: int, height: int) -> li
         offset = max(0, dialog.index - available + 1)
         for i, option in enumerate(dialog.options[offset:offset + available], start=offset):
             pointer = "> " if i == dialog.index else "  "
-            mark = ("[x] " if i in dialog.marked else "[ ] ") if dialog.kind == "sources" else ""
-            result.append(_clip(pointer + mark + option.label, width))
+            result.append(_clip(pointer + option.label, width))
     else:
         result.append(_clip("No choices available", width))
-    hint = "Space select · Enter done · Esc cancel" if dialog.kind == "sources" else "Enter confirm · Esc cancel"
+    hint = "Enter confirm · Esc cancel"
     return result[:max(1, height - 1)] + ([_clip(hint, width)] if height > 1 else [])
+
+
+def _path_tail(path: str, width: int) -> str:
+    path = _printable(path)
+    if _width(path) <= width:
+        return path
+    if width <= 1:
+        return "…" if width else ""
+    first, used = len(path), 1
+    for start, end in reversed(tuple(groups(path))):
+        used += _width(path[start:end])
+        if used > width:
+            break
+        first = start
+    return "…" + path[first:]
+
+
+def _source_modal(editor: EditorSession, dialog: Dialog, width: int, height: int) -> list[str]:
+    hint = _clip("Space mark · Enter done · Esc cancel", width)
+    title = _clip(dialog.title, width)
+    sources = editor.available_sources
+    if not sources:
+        result = [title, _clip("No choices available", width), hint]
+        return result[:height]
+    focused = sources[dialog.index]
+    scope = "Whole saved file" if focused.start_line is None else f"Saved lines {focused.start_line}–{focused.end_line}"
+    if height <= 2:
+        return [_clip(scope, width), hint][:height]
+
+    option_count = max(0, min(len(sources), (height - 4) // 2))
+    start = min(max(0, dialog.index - option_count + 1), len(sources) - option_count)
+    result = [title]
+    for index in range(start, start + option_count):
+        pointer = "> " if index == dialog.index else "  "
+        mark = "[x] " if index in dialog.marked else "[ ] "
+        tail = _path_tail(sources[index].path, max(0, width - len(pointer + mark)))
+        result.append(_clip(pointer + mark + tail, width))
+    result.append(_clip(scope, width))
+
+    detail = list(_wrap(focused.path, width))
+    detail_rows = height - len(result) - 1
+    if detail_rows > 0:
+        if len(detail) > detail_rows and detail_rows > 1:
+            window = detail_rows - 1
+            offset = min(dialog.detail_offset, len(detail) - window)
+            result.append(_clip(f"Path {offset + 1}–{offset + window}/{len(detail)} · PgUp/PgDn", width))
+            result.extend(detail[offset:offset + window])
+        else:
+            offset = min(dialog.detail_offset, max(0, len(detail) - detail_rows))
+            result.extend(detail[offset:offset + detail_rows])
+    return result + [hint]
 
 
 def _advice_rows(advice: Advice, width: int) -> Iterable[str]:

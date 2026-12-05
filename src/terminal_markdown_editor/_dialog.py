@@ -16,6 +16,7 @@ class Dialog:
     text: str = ""
     mode: str | None = None
     marked: set[int] = field(default_factory=set)
+    detail_offset: int = 0
 
     def move(self, key: str) -> None:
         offset = -1 if key == "up" else 1
@@ -23,6 +24,10 @@ class Dialog:
             self.index = max(0, self.index + offset)
         elif self.options:
             self.index = min(max(0, self.index + offset), len(self.options) - 1)
+            self.detail_offset = 0
+
+    def scroll_detail(self, key: str) -> None:
+        self.detail_offset = max(0, self.detail_offset + (-1 if key == "page_up" else 1))
 
     def toggle(self) -> None:
         if not self.options:

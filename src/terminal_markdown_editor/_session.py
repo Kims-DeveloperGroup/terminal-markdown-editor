@@ -239,6 +239,8 @@ class EditorSession:
                 return Decide(self._pending[0], False)
         elif action == "key" and value in {"up", "down"}:
             dialog.move(value)
+        elif action == "key" and dialog.kind == "sources" and value in {"page_up", "page_down"}:
+            dialog.scroll_detail(value)
         elif action == "text" and value == " " and dialog.kind == "sources":
             dialog.toggle()
         elif action == "key" and value == "backspace":
