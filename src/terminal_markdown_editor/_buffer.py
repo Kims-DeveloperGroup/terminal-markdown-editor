@@ -98,6 +98,16 @@ class Buffer:
         self._lines.clear()
         self._starts.clear()
         self.cursor = start + len(value)
+        # The edit can join previously separate CR and LF characters or glyphs.
+        line_start, line_end, ending = self.lines()[self.line_index()]
+        if self.cursor > line_end:
+            self.cursor = line_end + len(ending)
+        elif line_start < self.cursor < line_end:
+            for left, right in groups(self.text[line_start:line_end]):
+                if line_start + right >= self.cursor:
+                    if line_start + left < self.cursor:
+                        self.cursor = line_start + right
+                    break
         self.anchor = None
         self._preferred_column = None
 

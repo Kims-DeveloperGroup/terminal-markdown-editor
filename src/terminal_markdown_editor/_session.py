@@ -22,7 +22,7 @@ from ._contracts import (
     Save,
     SourceScope,
 )
-from ._dialog import Dialog
+from ._dialog import Dialog, source_picker_fits
 from ._render import editor_frame
 
 
@@ -73,7 +73,7 @@ class EditorSession:
         self.closed = False
         self._drafts: dict[tuple[str, str], Buffer] = {}
         self._pending: tuple[str, EditorEvent] | None = None
-        self._page = 8
+        self._geometry: tuple[int, int] | None = None
 
     @property
     def text(self) -> str:
@@ -97,8 +97,8 @@ class EditorSession:
 
     def view(self, columns: int, rows: int, *, color: bool = False) -> str:
         """Produce a complete display frame at the current terminal size."""
-        self._page = max(1, rows - 5)
-        return editor_frame(self, max(1, columns), max(1, rows), color=color)
+        self._geometry = max(1, columns), max(1, rows)
+        return editor_frame(self, *self._geometry, color=color)
 
     def handle_event(self, event: str | None) -> EditorEvent | None:
         """Consume one editor input; return only an explicit application event."""
@@ -144,7 +144,7 @@ class EditorSession:
             self._pending = (reply.pending_id, request)
             self.dialog = Dialog("decision", "Proceed despite the warning?", (
                 PickerOption("cancel", "Cancel"), PickerOption("ignore", "Ignore"),
-            ))
+            ), text=reply.message)
             return
         if reply.status is not ReplyStatus.COMPLETED:
             return
@@ -179,7 +179,7 @@ class EditorSession:
     def _key(self, key: str) -> EditorEvent | None:
         key, selecting = (key[6:], True) if key.startswith("shift_") else (key, False)
         if key in _MOVEMENT:
-            self.buffer.move(key, selecting=selecting, page=self._page)
+            self.buffer.move(key, selecting=selecting, page=max(1, self._geometry[1] - 5) if self._geometry else 8)
         elif key in {"backspace", "delete"}:
             self.buffer.delete(backwards=key == "backspace")
         elif key == "enter":
@@ -237,15 +237,13 @@ class EditorSession:
             self.dialog = None
             if dialog.kind == "decision" and self._pending is not None:
                 return Decide(self._pending[0], False)
-        elif action == "key" and value in {"up", "down"}:
-            dialog.move(value)
-        elif action == "key" and dialog.kind == "sources" and value in {"page_up", "page_down"}:
-            dialog.scroll_detail(value)
-        elif action == "text" and value == " " and dialog.kind == "sources":
-            dialog.toggle()
-        elif action == "key" and value == "backspace":
-            dialog.text = dialog.text[:-1]
+        elif dialog.handle_local_input(action, value, self._geometry):
+            return None
         elif action == "key" and value == "enter":
+            if (dialog.kind == "sources" and not source_picker_fits(self._geometry)) or (
+                dialog.kind == "decision" and not dialog.warning_read
+            ):
+                return None
             return self._confirm_dialog(dialog)
         elif action in {"text", "line"} and dialog.kind in {"ask", "range"}:
             dialog.text += _editable_text(value).replace("\r", "").replace("\n", "")

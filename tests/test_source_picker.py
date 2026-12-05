@@ -44,6 +44,33 @@ class CompactSourcePickerTests(unittest.TestCase):
         host.handle.assert_not_called()
         terminal.close_view.assert_called_once_with()
 
+    def test_does_not_confirm_a_choice_after_geometry_changes_during_read(self) -> None:
+        source = SourceScope("references/outline.md", 2, 8)
+        session = EditorSession(
+            EditorDocument("manuscript/chapter.md", "Chapter", "manuscript", "Draft", "rev1"),
+            sources=(source,),
+        )
+        terminal = Mock()
+        terminal.terminal_size.return_value = (38, 18)
+        terminal.color_enabled.return_value = False
+        keys = iter(("key\tf6", "text\t ", "key\tenter", "key\tescape", None))
+
+        def read_event() -> str | None:
+            event = next(keys)
+            if event == "key\tenter":
+                terminal.terminal_size.return_value = (38, 8)
+            return event
+
+        terminal.read_event.side_effect = read_event
+        host = Mock()
+        self.assertIs(run_editor(terminal, session, host), session)
+
+        frames = [call.args[0] for call in terminal.present.call_args_list]
+        self.assertTrue(any("Saved lines 2–8" in frame for frame in frames))
+        self.assertTrue(any("Resize to choose sources" in frame for frame in frames))
+        self.assertEqual(session.selected_sources, ())
+        host.handle.assert_not_called()
+
     def assert_source_frame(self, frame: str, source: SourceScope) -> None:
         self.assertIn("…chronology-details-west.doc.md", frame)
         self.assertIn("…chronology-details-east.doc.md", frame)

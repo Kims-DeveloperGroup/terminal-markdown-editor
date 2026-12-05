@@ -2,63 +2,17 @@
 
 from __future__ import annotations
 
-import unicodedata
 from collections.abc import Iterable
 from typing import TYPE_CHECKING
 
 from ._buffer import groups
 from ._contracts import Advice, ReplyStatus
-from ._dialog import Dialog
+from ._dialog import Dialog, source_picker_fits
+from ._display_cells import clip as _clip, printable as _printable, width as _width, wrap as _wrap
+from ._warning_view import warning_frame
 
 if TYPE_CHECKING:
     from ._session import EditorSession
-
-
-def _printable(text: str) -> str:
-    return "".join(
-        "    " if char == "\t" else
-        "�" if unicodedata.category(char) in {"Cc", "Cf", "Cs"} or char in "\u2028\u2029" else char
-        for char in text
-    )
-
-
-def _width(text: str) -> int:
-    return sum(
-        0 if unicodedata.category(char) in {"Mn", "Me"} else
-        2 if unicodedata.east_asian_width(char) in {"F", "W"} else 1
-        for char in text
-    )
-
-
-def _clip(text: str, width: int) -> str:
-    text = _printable(text)
-    end = used = 0
-    for start, stop in groups(text):
-        span = _width(text[start:stop])
-        if used + span > width:
-            break
-        used += span
-        end = stop
-    return text[:end]
-
-
-def _wrap(text: str, width: int) -> Iterable[str]:
-    for line in text.splitlines() or [""]:
-        printable = _printable(line)
-        start = used = 0
-        for left, right in groups(printable):
-            span = _width(printable[left:right])
-            if used and used + span > width:
-                yield printable[start:left]
-                start = left
-                used = 0
-            if span > width:
-                yield "…"
-                start = right
-            else:
-                used += span
-        if start < len(printable) or not printable:
-            yield printable[start:]
 
 
 def _decorate(text: str, sgr: int, *, color: bool) -> str:
@@ -69,12 +23,10 @@ def _padded(text: str, width: int) -> str:
     return text + " " * max(0, width - _width(text))
 
 
-def _source_picker_fits(columns: int, rows: int) -> bool:
-    return columns >= 38 and rows >= 11
-
-
 def editor_frame(editor: EditorSession, columns: int, rows: int, *, color: bool) -> str:
     width = max(1, columns - 1)
+    if editor.dialog is not None and editor.dialog.kind == "decision":
+        return warning_frame(editor.dialog, columns, rows)
     document = editor.document
     dirty = "Modified" if editor.dirty else ("Saved" if editor.revision else "New")
     revision = (editor.revision or "unsaved")[:12]
@@ -98,7 +50,7 @@ def editor_frame(editor: EditorSession, columns: int, rows: int, *, color: bool)
     status = editor.message or f"{specialist} · {len(editor.selected_sources)} selected sources"
     if editor.status is not ReplyStatus.COMPLETED:
         status = f"{editor.status.value.replace('_', ' ')} · {status}"
-    if editor.dialog is not None and editor.dialog.kind == "sources" and not _source_picker_fits(columns, rows):
+    if editor.dialog is not None and editor.dialog.kind == "sources" and not source_picker_fits((columns, rows)):
         body = [_clip("Resize to choose sources", width), _clip("Esc cancel", width)][:body_height]
     else:
         body = (
@@ -136,52 +88,64 @@ def _editor_rows(editor: EditorSession, width: int, height: int) -> list[str]:
     buffer.first_line = min(max(0, buffer.first_line, current - height + 1), current)
     prefix_width = len(str(len(lines))) + 2 if width >= 10 else 0
     content_width = max(1, width - prefix_width)
-    start, _, _ = lines[current]
-    cursor_column = _width(_printable(buffer.text[start:buffer.cursor]))
-    buffer.horizontal = min(max(0, buffer.horizontal, cursor_column - content_width + 1), cursor_column)
+    first, last, ending = lines[current]
     selection = buffer.selection
+    focused_tokens = tuple(_line_tokens(buffer.text[first:last], first, ending, buffer.cursor, selection, True))
+    cursor_column = 0
+    for token, is_caret in focused_tokens:
+        if is_caret:
+            break
+        cursor_column += _width(token)
+    buffer.horizontal = min(max(0, buffer.horizontal, cursor_column - content_width + 1), cursor_column)
     output = []
-    for index, (start, stop, _) in enumerate(
+    for index, (start, stop, newline) in enumerate(
         lines[buffer.first_line:buffer.first_line + height], start=buffer.first_line
     ):
         prefix = f"{index + 1:>{prefix_width - 2}} {'>' if index == current else ' '}" if prefix_width else ""
-        tokens = _line_tokens(buffer.text[start:stop], start, buffer.cursor, selection, current == index)
-        stub = _window(tokens, buffer.horizontal, content_width)
-        output.append(_clip(prefix + stub, width))
+        tokens = focused_tokens if index == current else _line_tokens(
+            buffer.text[start:stop], start, newline, buffer.cursor, selection, False
+        )
+        visible = _window(tokens, buffer.horizontal, content_width)
+        output.append(_clip(prefix + visible, width))
     return output + [""] * max(0, height - len(output))
 
 
 def _line_tokens(
-    line: str, start: int, cursor: int, selection: tuple[int, int] | None, focused: bool
+    line: str, start: int, ending: str, cursor: int,
+    selection: tuple[int, int] | None, focused: bool,
 ) -> Iterable[tuple[str, bool]]:
     selected = False
     for left, right in groups(line):
-        absolute = start + left
-        marked = selection is not None and selection[0] <= absolute < selection[1]
-        if marked != selected:
-            yield ("⟦" if marked else "⟧"), False
-            selected = marked
-        if focused and cursor == absolute:
-            yield "▏", False
-        yield _printable(line[left:right]), True
-    if selected:
+        next_selected = selection is not None and selection[0] <= start + left < selection[1]
+        if selected != next_selected:
+            yield ("⟦" if next_selected else "⟧"), False
+            selected = next_selected
+        if focused and cursor == start + left:
+            yield "▏", True
+        yield _printable(line[left:right]), False
+    line_end = start + len(line)
+    newline_selected = bool(ending and selection is not None and selection[0] <= line_end < selection[1])
+    if selected != newline_selected:
+        yield ("⟦" if newline_selected else "⟧"), False
+    if focused and cursor == line_end:
+        yield "▏", True
+    if newline_selected:
+        yield "↵", False
         yield "⟧", False
-    if focused and cursor == start + len(line):
-        yield "▏", False
 
 
 def _window(tokens: Iterable[tuple[str, bool]], start: int, width: int) -> str:
     result = []
-    position = used = 0
-    for value, content in tokens:
+    position = 0
+    for value, _ in tokens:
         span = _width(value)
         if position >= start:
-            if used + span > width:
+            if position + span > start + width:
                 break
             result.append(value)
-            used += span
-        if content:
-            position += span
+        elif position + span > start:
+            result.append(" " * (position + span - start))
+        position += span
     return "".join(result)
 
 
@@ -196,10 +160,6 @@ def _modal(editor: EditorSession, dialog: Dialog, width: int, height: int) -> li
         result.extend(prompt_rows[-max(1, height - 2):])
     elif dialog.options:
         available = max(1, height - 2)
-        if dialog.kind == "decision" and editor.message and height >= 4:
-            warnings = list(_wrap(editor.message, width))[: max(1, height - 4)]
-            result.extend(warnings)
-            available = max(1, available - len(warnings))
         offset = max(0, dialog.index - available + 1)
         for i, option in enumerate(dialog.options[offset:offset + available], start=offset):
             pointer = "> " if i == dialog.index else "  "
@@ -249,15 +209,15 @@ def _source_modal(editor: EditorSession, dialog: Dialog, width: int, height: int
 
     detail = list(_wrap(focused.path, width))
     detail_rows = height - len(result) - 1
-    if detail_rows > 0:
-        if len(detail) > detail_rows and detail_rows > 1:
-            window = detail_rows - 1
-            offset = min(dialog.detail_offset, len(detail) - window)
-            result.append(_clip(f"Path {offset + 1}–{offset + window}/{len(detail)} · PgUp/PgDn", width))
-            result.extend(detail[offset:offset + window])
-        else:
-            offset = min(dialog.detail_offset, max(0, len(detail) - detail_rows))
-            result.extend(detail[offset:offset + detail_rows])
+    show_range = len(detail) > detail_rows and detail_rows > 1
+    window = detail_rows - int(show_range)
+    dialog.detail_limit = max(0, len(detail) - max(1, window))
+    dialog.detail_offset = min(dialog.detail_offset, dialog.detail_limit)
+    offset = dialog.detail_offset
+    if window > 0:
+        if show_range:
+            result.append(_clip(f"Path {offset + 1}–{offset + window} · PgUp/PgDn", width))
+        result.extend(detail[offset:offset + window])
     return result + [hint]
 
 

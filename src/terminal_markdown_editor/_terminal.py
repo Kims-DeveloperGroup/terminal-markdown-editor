@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from ._contracts import EditorHost, EditorReply, EditorTerminal, ReplyStatus
-from ._render import _source_picker_fits
 from ._session import EditorSession
 
 
@@ -11,15 +10,16 @@ def run_editor(terminal: EditorTerminal, session: EditorSession, host: EditorHos
     """Drive a borrowed view and return the session even after EOF or interruption."""
     active_error: BaseException | None = None
     session.closed = False
-    last_frame: str | None = None
+    last_frame: tuple[tuple[int, int], str] | None = None
 
     def present() -> tuple[int, int]:
         nonlocal last_frame
         columns, rows = terminal.terminal_size()
         frame = session.view(columns, rows, color=terminal.color_enabled())
-        if frame != last_frame:
+        presented = ((columns, rows), frame)
+        if presented != last_frame:
             terminal.present(frame)
-            last_frame = frame
+            last_frame = presented
         return columns, rows
 
     try:
@@ -32,11 +32,11 @@ def run_editor(terminal: EditorTerminal, session: EditorSession, host: EditorHos
             except KeyboardInterrupt:
                 event = "key\tinterrupt"
             if (
-                session.dialog is not None
-                and session.dialog.kind == "sources"
-                and event in ("key\tenter", "text\t ")
-                and not _source_picker_fits(columns, rows)
+                session.dialog is not None and session.dialog.kind in {"sources", "decision"}
+                and event not in (None, "key\teof", "key\tescape", "key\tinterrupt", "key\tctrl_q")
+                and terminal.terminal_size() != (columns, rows)
             ):
+                # A modal action must follow the geometry in which it was displayed.
                 continue
             request = session.handle_event(event)
             if request is None:
