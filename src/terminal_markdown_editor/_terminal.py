@@ -10,37 +10,67 @@ def run_editor(terminal: EditorTerminal, session: EditorSession, host: EditorHos
     """Drive a borrowed view and return the session even after EOF or interruption."""
     active_error: BaseException | None = None
     session.closed = False
-    last_frame: tuple[tuple[int, int], str] | None = None
+    last_frame: tuple[tuple[int, int], bool, str, tuple[int, int] | None] | None = None
 
-    def present() -> tuple[int, int]:
+    def present(*, refresh: bool = True) -> tuple[int, int]:
         nonlocal last_frame
-        columns, rows = terminal.terminal_size()
-        frame = session.view(columns, rows, color=terminal.color_enabled())
-        presented = ((columns, rows), frame)
-        if presented != last_frame:
-            terminal.present(frame)
-            last_frame = presented
-        return columns, rows
+        candidate: tuple[tuple[int, int], bool, str, tuple[int, int] | None]
+        while True:
+            size = terminal.terminal_size()
+            color = terminal.color_enabled()
+            if not refresh and last_frame is not None and last_frame[:2] == (size, color):
+                return size
+            if native_present is None:
+                text = session.view(*size, color=color)
+                candidate = (size, color, text, None)
+                if candidate != last_frame:
+                    terminal.present(text)
+            else:
+                frame, dialog, viewport = session._project_view(size, color=color, joined_emoji=joined_emoji)
+                candidate = (size, color, frame.text, frame.cursor)
+                if candidate != last_frame:
+                    displayed = native_present(frame.text, size=size, cursor=frame.cursor)
+                    if type(displayed) is not bool:
+                        raise TypeError("present_editor_frame must acknowledge the paint with a bool")
+                    if not displayed:
+                        last_frame = None
+                        continue
+                session._accept_view(size, dialog, viewport)
+            last_frame = candidate
+            return size
 
     try:
+        # Check the class so dynamic instance attributes do not opt a legacy host in.
+        native_present = (
+            getattr(terminal, "present_editor_frame")
+            if callable(getattr(type(terminal), "present_editor_frame", None)) else None
+        )
+        joined_emoji = (
+            native_present is not None
+            and callable(getattr(type(terminal), "editor_joins_emoji", None))
+            and getattr(terminal, "editor_joins_emoji")() is True
+        )
+        refresh = True
         while not session.closed:
-            columns, rows = present()
+            size = present(refresh=refresh)
             try:
                 event = terminal.read_event()
             except EOFError:
                 event = None
             except KeyboardInterrupt:
                 event = "key\tinterrupt"
+            refresh = event != "idle"
             if (
                 session.dialog is not None and session.dialog.kind in {"sources", "decision"}
-                and event not in (None, "key\teof", "key\tescape", "key\tinterrupt", "key\tctrl_q")
-                and terminal.terminal_size() != (columns, rows)
+                and event not in (None, "idle", "key\teof", "key\tescape", "key\tinterrupt", "key\tctrl_q")
+                and terminal.terminal_size() != size
             ):
                 # A modal action must follow the geometry in which it was displayed.
                 continue
             request = session.handle_event(event)
             if request is None:
                 continue
+            refresh = True
             session.status = ReplyStatus.COMPLETED
             session.message = "Working…"
             present()

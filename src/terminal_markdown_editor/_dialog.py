@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from terminal_text_input import TextInput
+
 from ._contracts import PickerOption
 
 
@@ -27,6 +29,7 @@ class Dialog:
     warning_geometry: tuple[int, int] | None = None
     warning_rows: int = 0
     warning_seen: int = 0
+    text_input: TextInput | None = None
 
     @property
     def warning_read(self) -> bool:
@@ -42,8 +45,6 @@ class Dialog:
         elif action == "text" and value == " " and self.kind == "sources":
             if source_picker_fits(geometry):
                 self.toggle()
-        elif action == "key" and value == "backspace" and self.kind in {"ask", "range"}:
-            self.text = self.text[:-1]
         else:
             return False
         return True
