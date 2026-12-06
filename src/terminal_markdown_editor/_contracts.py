@@ -151,7 +151,15 @@ class EditorHost(Protocol):
 
 
 class EditorTerminal(Protocol):
-    """A borrowed terminal view supplied and owned by the embedding application."""
+    """A borrowed terminal view supplied and owned by the embedding application.
+
+    Cursor-capable hosts can implement ``present_editor_frame(frame, *, size,
+    cursor) -> bool`` on their class. The frame is text, size is (columns,
+    rows), and cursor is a zero-based (row, column) pair or None. Return True
+    after painting, or False if a geometry change made the frame stale and it
+    could not be painted. The editor retries stale frames before reading input.
+    Other hosts receive a text frame with an inline caret through ``present``.
+    """
 
     def terminal_size(self) -> tuple[int, int]:
         """Return column and row geometry."""

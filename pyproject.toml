@@ -10,7 +10,10 @@ readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
-dependencies = ["regex>=2026.12.2,<2027"]
+dependencies = [
+    "regex>=2026.12.2,<2027",
+    "terminal-text-input @ git+https://github.com/Kims-DeveloperGroup/terminal-text-input.git@97ac1a28745d2d6481fb55e5d7ff8de7374e6747",
+]
 
 [tool.setuptools.packages.find]
 where = ["src"]

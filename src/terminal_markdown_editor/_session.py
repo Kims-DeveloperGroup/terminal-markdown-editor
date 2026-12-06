@@ -5,8 +5,11 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections.abc import Iterable
+from dataclasses import replace
 
-from ._buffer import Buffer, document_line_count
+from terminal_text_input import TextInput, document_line_count
+
+from ._buffer import Buffer
 from ._contracts import (
     Advice,
     Ask,
@@ -23,12 +26,11 @@ from ._contracts import (
     SourceScope,
 )
 from ._dialog import Dialog, source_picker_fits
-from ._render import editor_frame
+from ._render import EditorFrame, editor_frame
 
 
-_MOVEMENT = frozenset({
-    "left", "right", "up", "down", "home", "end", "page_up", "page_down", "ctrl_a", "ctrl_e",
-})
+_HORIZONTAL = {"left", "right", "home", "end", "ctrl_a", "ctrl_e"}
+_VERTICAL = {"up", "down", "page_up", "page_down"}
 _MODE = ("f2", "mode")
 _SPECIALIST = ("f3", "specialist")
 _ASK = ("f4", "ask")
@@ -45,6 +47,18 @@ def _editable_text(value: str) -> str:
         char for char in value
         if char in "\t\r\n" or unicodedata.category(char) not in {"Cc", "Cs"}
     )
+
+
+def _edit_field_key(field: TextInput, key: str, *, selecting: bool, page: int | None = None) -> bool:
+    if key in _HORIZONTAL or (page is not None and key in _VERTICAL):
+        field.move(key, selecting=selecting, page=page or 8)
+    elif key in {"backspace", "delete"}:
+        field.delete(backwards=key == "backspace")
+    elif key in {"ctrl_u", "ctrl_k", "ctrl_w"}:
+        field.delete_line_part(key)
+    else:
+        return False
+    return True
 
 
 class EditorSession:
@@ -98,7 +112,19 @@ class EditorSession:
     def view(self, columns: int, rows: int, *, color: bool = False) -> str:
         """Produce a complete display frame at the current terminal size."""
         self._geometry = max(1, columns), max(1, rows)
-        return editor_frame(self, *self._geometry, color=color)
+        return editor_frame(self, *self._geometry, color=color, dialog=self.dialog).text
+
+    def _project_view(self, size: tuple[int, int], *, color: bool) -> tuple[EditorFrame, Dialog | None]:
+        """Prepare a native frame and its dialog state for an acknowledged paint."""
+        columns, rows = size
+        dialog = replace(self.dialog) if self.dialog is not None else None
+        frame = editor_frame(self, max(1, columns), max(1, rows), color=color, dialog=dialog, native_caret=True)
+        return frame, dialog
+
+    def _accept_view(self, size: tuple[int, int], dialog: Dialog | None) -> None:
+        columns, rows = size
+        self._geometry = max(1, columns), max(1, rows)
+        self.dialog = dialog
 
     def handle_event(self, event: str | None) -> EditorEvent | None:
         """Consume one editor input; return only an explicit application event."""
@@ -180,16 +206,13 @@ class EditorSession:
 
     def _key(self, key: str) -> EditorEvent | None:
         key, selecting = (key[6:], True) if key.startswith("shift_") else (key, False)
-        if key in _MOVEMENT:
-            self.buffer.move(key, selecting=selecting, page=max(1, self._geometry[1] - 5) if self._geometry else 8)
-        elif key in {"backspace", "delete"}:
-            self.buffer.delete(backwards=key == "backspace")
-        elif key == "enter":
+        page = max(1, self._geometry[1] - 5) if self._geometry else 8
+        if _edit_field_key(self.buffer, key, selecting=selecting, page=page):
+            return None
+        if key == "enter":
             self.buffer.newline()
         elif key == "tab":
             self.buffer.replace_selection("\t")
-        elif key in {"ctrl_u", "ctrl_k", "ctrl_w"}:
-            self.buffer.delete_line_part(key)
         elif key == "escape":
             self.buffer.anchor = None
         elif key in _MODE:
@@ -230,7 +253,7 @@ class EditorSession:
             self.dialog = Dialog("review", "Review saved document",
                                  (PickerOption("whole", "Whole saved file"), PickerOption("range", "Saved line range")))
         else:
-            self.dialog = Dialog("ask", "Ask specialist")
+            self.dialog = Dialog("ask", "Ask specialist", text_input=TextInput(multiline=False))
 
     def _dialog_event(self, action: str, value: str) -> EditorEvent | None:
         dialog = self.dialog
@@ -247,10 +270,17 @@ class EditorSession:
             ):
                 return None
             return self._confirm_dialog(dialog)
-        elif action in {"text", "line"} and dialog.kind in {"ask", "range"}:
-            dialog.text += _editable_text(value).replace("\r", "").replace("\n", "")
-            if action == "line":
-                return self._confirm_dialog(dialog)
+        elif dialog.text_input is not None:
+            field = dialog.text_input
+            if action in {"text", "line"}:
+                text = _editable_text(value).replace("\r", "").replace("\n", "")
+                if text:
+                    field.replace_selection(text)
+                if action == "line":
+                    return self._confirm_dialog(dialog)
+            elif action == "key":
+                key = value.removeprefix("shift_")
+                _edit_field_key(field, key, selecting=key != value)
         return None
 
     def _confirm_dialog(self, dialog: Dialog) -> EditorEvent | None:
@@ -269,15 +299,17 @@ class EditorSession:
         if dialog.kind == "decision" and choice is not None and self._pending is not None:
             return Decide(self._pending[0], choice == "ignore")
         if dialog.kind == "ask":
-            if not dialog.text.strip():
+            assert dialog.text_input is not None
+            question = dialog.text_input.text
+            if not question.strip():
                 self.dialog = dialog
                 self.message = "Enter a question."
                 self.status = ReplyStatus.NEEDS_INPUT
                 return None
             assert self.specialist is not None
-            return Ask(self.specialist, dialog.text, self.selected_sources, self.document.mode)
+            return Ask(self.specialist, question, self.selected_sources, self.document.mode)
         if dialog.kind == "review" and choice == "range":
-            self.dialog = Dialog("range", "Saved lines (for example, 3–8)")
+            self.dialog = Dialog("range", "Saved lines (for example, 3–8)", text_input=TextInput(multiline=False))
         if (dialog.kind == "review" and choice == "whole") or dialog.kind == "range":
             return self._review(dialog)
         return None
@@ -286,7 +318,8 @@ class EditorSession:
         assert self.specialist is not None and self.revision is not None
         start = end = None
         if dialog.kind == "range":
-            match = _RANGE.fullmatch(dialog.text.strip())
+            assert dialog.text_input is not None
+            match = _RANGE.fullmatch(dialog.text_input.text.strip())
             if match is not None:
                 start = int(match[1])
                 end = int(match[2] or match[1])

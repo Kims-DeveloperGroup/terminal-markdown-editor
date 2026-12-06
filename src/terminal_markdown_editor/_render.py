@@ -2,40 +2,46 @@
 
 from __future__ import annotations
 
-from collections import deque
 from collections.abc import Iterable
-from itertools import chain
+from dataclasses import dataclass
+from itertools import islice
 from typing import TYPE_CHECKING
 
-from ._buffer import groups
+from terminal_text_input import TextInputView, editor_display_width
+
 from ._contracts import Advice, ReplyStatus
 from ._dialog import Dialog, source_picker_fits
-from ._display_cells import clip as _clip, printable as _printable, width as _width, wrap as _wrap
+from ._display_cells import clip as _clip, groups, printable as _printable, width as _width, wrap as _wrap
 from ._warning_view import warning_frame
 
 if TYPE_CHECKING:
     from ._session import EditorSession
 
 
+@dataclass(frozen=True, slots=True)
+class EditorFrame:
+    text: str
+    cursor: tuple[int, int] | None = None
+
+
 def _decorate(text: str, sgr: int, *, color: bool) -> str:
     return f"\x1b[{sgr}m{text}\x1b[0m" if color and text else text
 
 
-def _padded(text: str, width: int) -> str:
-    return text + " " * max(0, width - _width(text))
-
-
-def editor_frame(editor: EditorSession, columns: int, rows: int, *, color: bool) -> str:
+def editor_frame(
+    editor: EditorSession, columns: int, rows: int, *, color: bool,
+    dialog: Dialog | None, native_caret: bool = False,
+) -> EditorFrame:
     width = max(1, columns - 1)
-    if editor.dialog is not None and editor.dialog.kind == "decision":
-        return warning_frame(editor.dialog, columns, rows)
+    if dialog is not None and dialog.kind == "decision":
+        return EditorFrame(warning_frame(dialog, columns, rows))
     document = editor.document
     dirty = "Modified" if editor.dirty else ("Saved" if editor.revision else "New")
     revision = (editor.revision or "unsaved")[:12]
     saved_state = f"{dirty} · rev {revision}"
     title_width = width - _width(saved_state) - 3
     context = f"{_clip(document.title or document.path, title_width)} · {saved_state}" if title_width > 0 else saved_state
-    shortcuts = (
+    shortcuts: tuple[str, ...] = (
         "F2 Mode · F3 Specialist · F4 Ask · F5 Review",
         "F6 Sources · F7 Advice · F9 Save · Ctrl+C Exit",
     )
@@ -52,126 +58,52 @@ def editor_frame(editor: EditorSession, columns: int, rows: int, *, color: bool)
     status = editor.message or f"{specialist} · {len(editor.selected_sources)} selected sources"
     if editor.status is not ReplyStatus.COMPLETED:
         status = f"{editor.status.value.replace('_', ' ')} · {status}"
-    if editor.dialog is not None and editor.dialog.kind == "sources" and not source_picker_fits((columns, rows)):
-        body = [_clip("Resize to choose sources", width), _clip("Esc cancel", width)][:body_height]
+    if dialog is None:
+        body = _writing_area(editor, width, body_height, native_caret=native_caret)
+    elif dialog.text_input is not None:
+        body = _prompt_view(dialog, width, body_height, native_caret=native_caret)
+    elif dialog.kind == "sources" and not source_picker_fits((columns, rows)):
+        body = TextInputView((_clip("Resize to choose sources", width), _clip("Esc cancel", width))[:body_height], None)
     else:
-        body = (
-            _modal(editor, editor.dialog, width, body_height)
-            if editor.dialog is not None else _writing_area(editor, width, body_height)
-        )
-    frame = [_decorate(_clip(context, width), 1, color=color), *body]
+        body = TextInputView(tuple(_modal(editor, dialog, width, body_height)), None)
+    frame = [_decorate(_clip(context, width), 1, color=color), *body.rows]
     if rows > 2:
         frame.extend(_clip(line, width) for line in (*shortcuts, status))
-    elif rows == 2 and editor.dialog is not None:
-        frame = [_clip(editor.dialog.title, width), body[0]]
-    return "\n".join(frame[:rows])
+    elif rows == 2 and dialog is not None:
+        frame = [_clip(dialog.title, width), body.rows[0]]
+    cursor = None
+    if body.cursor is not None:
+        row, column = body.cursor
+        if row + 1 < rows:
+            cursor = (row + 1, column)
+    return EditorFrame("\n".join(frame[:rows]), cursor)
 
 
-def _writing_area(editor: EditorSession, width: int, height: int) -> list[str]:
+def _writing_area(editor: EditorSession, width: int, height: int, *, native_caret: bool) -> TextInputView:
     advice = editor.advice
     if advice is None or width < 78:
-        return _editor_rows(editor, width, height)
+        return editor.buffer.render(width, height, native_caret=native_caret, line_numbers=True)
     left_width = max(38, 2 * width // 3)
     right_width = width - left_width - 3
-    left = _editor_rows(editor, left_width, height)
-    right = list(_advice_rows(advice, right_width))[:height]
-    return [
-        _padded(left[i] if i < len(left) else "", left_width)
-        + " │ "
-        + (right[i] if i < len(right) else "")
-        for i in range(height)
-    ]
-
-
-def _editor_rows(editor: EditorSession, width: int, height: int) -> list[str]:
-    buffer = editor.buffer
-    lines = buffer.lines()
-    current = buffer.line_index()
-    buffer.first_line = min(max(0, buffer.first_line, current - height + 1), current)
-    prefix_width = len(str(len(lines))) + 2 if width >= 10 else 0
-    content_width = max(1, width - prefix_width)
-    first, last, ending = lines[current]
-    selection = buffer.selection
-    focused_tokens = _line_tokens(buffer.text[first:last], first, ending, buffer.cursor, selection, True)
-    buffer.horizontal, visible_focus = _focused_window(focused_tokens, buffer.horizontal, content_width)
-    output = []
-    for index, (start, stop, newline) in enumerate(
-        lines[buffer.first_line:buffer.first_line + height], start=buffer.first_line
-    ):
-        prefix = f"{index + 1:>{prefix_width - 2}} {'>' if index == current else ' '}" if prefix_width else ""
-        visible = visible_focus if index == current else _window(
-            _line_tokens(buffer.text[start:stop], start, newline, buffer.cursor, selection, False),
-            buffer.horizontal,
-            content_width,
-        )
-        output.append(_clip(prefix + visible, width))
-    return output + [""] * max(0, height - len(output))
-
-
-def _line_tokens(
-    line: str, start: int, ending: str, cursor: int,
-    selection: tuple[int, int] | None, focused: bool,
-) -> Iterable[tuple[str, bool]]:
-    selected = False
-    for left, right in groups(line):
-        next_selected = selection is not None and start + right > selection[0] and start + left < selection[1]
-        if selected != next_selected:
-            yield ("⟦" if next_selected else "⟧"), False
-            selected = next_selected
-        if focused and start + left <= cursor < start + right:
-            yield "▏", True
-        yield _printable(line[left:right]), False
-    line_end = start + len(line)
-    newline_selected = bool(ending and selection is not None and selection[0] <= line_end < selection[1])
-    if selected != newline_selected:
-        yield ("⟦" if newline_selected else "⟧"), False
-    if focused and cursor == line_end:
-        yield "▏", True
-    if newline_selected:
-        yield "↵", False
-        yield "⟧", False
-
-
-def _focused_window(
-    tokens: Iterable[tuple[str, bool]], horizontal: int, width: int,
-) -> tuple[int, str]:
-    """Scan to the caret while retaining only the prefix that can remain visible."""
-    remaining = iter(tokens)
-    preceding: deque[tuple[int, str, int]] = deque()
-    caret_column = 0
-    for value, is_caret in remaining:
-        if is_caret:
-            break
-        span = _width(value)
-        preceding.append((caret_column, value, span))
-        caret_column += span
-        while preceding and preceding[0][0] + preceding[0][2] <= caret_column - width + 1:
-            preceding.popleft()
-    last = preceding[-1] if preceding else None
-    keep_marker = int(width >= 2 and last is not None and last[1] in {"⟦", "⟧"})
-    horizontal = min(max(0, horizontal, caret_column - width + 1), caret_column - keep_marker)
-    first = preceding[0][0] if preceding else caret_column
-    visible = _window(
-        chain(((text, False) for _, text, _ in preceding), (("▏", True),), remaining),
-        horizontal - first,
-        width,
-    )
-    return horizontal, visible
-
-
-def _window(tokens: Iterable[tuple[str, bool]], start: int, width: int) -> str:
+    left = editor.buffer.render(left_width, height, native_caret=native_caret, line_numbers=True)
+    right = tuple(islice(_advice_rows(advice, right_width), height))
     result = []
-    position = 0
-    for value, _ in tokens:
-        span = _width(value)
-        if position >= start:
-            if position + span > start + width:
-                break
-            result.append(value)
-        elif position + span > start:
-            result.append(" " * (position + span - start))
-        position += span
-    return "".join(result)
+    for index, line in enumerate(left.rows):
+        padding = " " * (left_width - editor_display_width(line, joined_emoji=False))
+        result.append(line + padding + " │ " + (right[index] if index < len(right) else ""))
+    return TextInputView(tuple(result), left.cursor)
+
+
+def _prompt_view(dialog: Dialog, width: int, height: int, *, native_caret: bool) -> TextInputView:
+    assert dialog.text_input is not None
+    prefix = "> " if width >= 4 else ""
+    field = dialog.text_input.render(width - len(prefix), 1, native_caret=native_caret)
+    result = [_clip(dialog.title, width)] if height > 1 else []
+    cursor = (len(result), field.cursor[1] + len(prefix)) if field.cursor is not None else None
+    result.append(prefix + field.rows[0])
+    if height > 2:
+        result.append(_clip("Enter confirm · Esc cancel", width))
+    return TextInputView(tuple(result), cursor)
 
 
 def _modal(editor: EditorSession, dialog: Dialog, width: int, height: int) -> list[str]:
@@ -180,10 +112,7 @@ def _modal(editor: EditorSession, dialog: Dialog, width: int, height: int) -> li
     if dialog.kind == "sources":
         return _source_modal(editor, dialog, width, height)
     result = [_clip(dialog.title, width)]
-    if dialog.kind in {"ask", "range"}:
-        prompt_rows = list(_wrap("> " + dialog.text + "▏", width))
-        result.extend(prompt_rows[-max(1, height - 2):])
-    elif dialog.options:
+    if dialog.options:
         available = max(1, height - 2)
         offset = max(0, dialog.index - available + 1)
         for i, option in enumerate(dialog.options[offset:offset + available], start=offset):
@@ -259,7 +188,7 @@ def _advice_rows(advice: Advice, width: int) -> Iterable[str]:
 
 
 def _advice_modal(editor: EditorSession, dialog: Dialog, width: int, height: int) -> list[str]:
-    output = []
+    output: list[str] = []
     if editor.advice is not None:
         output.extend(_advice_rows(editor.advice, width))
     previous = editor.previous_reviews

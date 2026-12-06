@@ -7,11 +7,16 @@ from collections.abc import Iterator
 
 import regex
 
-from ._buffer import groups
 
-
+_GRAPHEME = regex.compile(r"\X")
 _PICTOGRAPH = regex.compile(r"\p{Extended_Pictographic}")
 _EMOJI = regex.compile(r"\p{Emoji}")
+
+
+def groups(text: str) -> Iterator[tuple[int, int]]:
+    """Yield the spans used by display-only clipping and warning layout."""
+    for match in _GRAPHEME.finditer(text):
+        yield match.span()
 
 
 def printable(text: str) -> str:

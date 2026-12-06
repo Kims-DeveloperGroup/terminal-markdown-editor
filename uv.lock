@@ -129,7 +129,19 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "regex" },
+    { name = "terminal-text-input" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "regex", specifier = ">=2026.12.2,<2027" }]
+requires-dist = [
+    { name = "regex", specifier = ">=2026.12.2,<2027" },
+    { name = "terminal-text-input", git = "https://github.com/Kims-DeveloperGroup/terminal-text-input.git?rev=97ac1a28745d2d6481fb55e5d7ff8de7374e6747" },
+]
+
+[[package]]
+name = "terminal-text-input"
+version = "0.1.0"
+source = { git = "https://github.com/Kims-DeveloperGroup/terminal-text-input.git?rev=97ac1a28745d2d6481fb55e5d7ff8de7374e6747#97ac1a28745d2d6481fb55e5d7ff8de7374e6747" }
+dependencies = [
+    { name = "regex" },
+]
