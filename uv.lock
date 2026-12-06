@@ -135,13 +135,13 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "regex", specifier = ">=2026.12.2,<2027" },
-    { name = "terminal-text-input", git = "https://github.com/Kims-DeveloperGroup/terminal-text-input.git?rev=97ac1a28745d2d6481fb55e5d7ff8de7374e6747" },
+    { name = "terminal-text-input", git = "https://github.com/Kims-DeveloperGroup/terminal-text-input.git?rev=3421927c86d129939de66bb1f4d73e03daba48f6" },
 ]
 
 [[package]]
 name = "terminal-text-input"
 version = "0.1.0"
-source = { git = "https://github.com/Kims-DeveloperGroup/terminal-text-input.git?rev=97ac1a28745d2d6481fb55e5d7ff8de7374e6747#97ac1a28745d2d6481fb55e5d7ff8de7374e6747" }
+source = { git = "https://github.com/Kims-DeveloperGroup/terminal-text-input.git?rev=3421927c86d129939de66bb1f4d73e03daba48f6#3421927c86d129939de66bb1f4d73e03daba48f6" }
 dependencies = [
     { name = "regex" },
 ]

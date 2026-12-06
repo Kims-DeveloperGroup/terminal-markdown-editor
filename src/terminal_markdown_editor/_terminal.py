@@ -26,7 +26,7 @@ def run_editor(terminal: EditorTerminal, session: EditorSession, host: EditorHos
                 if candidate != last_frame:
                     terminal.present(text)
             else:
-                frame, dialog = session._project_view(size, color=color)
+                frame, dialog, viewport = session._project_view(size, color=color, joined_emoji=joined_emoji)
                 candidate = (size, color, frame.text, frame.cursor)
                 if candidate != last_frame:
                     displayed = native_present(frame.text, size=size, cursor=frame.cursor)
@@ -35,7 +35,7 @@ def run_editor(terminal: EditorTerminal, session: EditorSession, host: EditorHos
                     if not displayed:
                         last_frame = None
                         continue
-                session._accept_view(size, dialog)
+                session._accept_view(size, dialog, viewport)
             last_frame = candidate
             return size
 
@@ -44,6 +44,11 @@ def run_editor(terminal: EditorTerminal, session: EditorSession, host: EditorHos
         native_present = (
             getattr(terminal, "present_editor_frame")
             if callable(getattr(type(terminal), "present_editor_frame", None)) else None
+        )
+        joined_emoji = (
+            native_present is not None
+            and callable(getattr(type(terminal), "editor_joins_emoji", None))
+            and getattr(terminal, "editor_joins_emoji")() is True
         )
         refresh = True
         while not session.closed:

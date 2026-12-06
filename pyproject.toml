@@ -12,7 +12,7 @@ license = "Apache-2.0"
 license-files = ["LICENSE"]
 dependencies = [
     "regex>=2026.12.2,<2027",
-    "terminal-text-input @ git+https://github.com/Kims-DeveloperGroup/terminal-text-input.git@97ac1a28745d2d6481fb55e5d7ff8de7374e6747",
+    "terminal-text-input @ git+https://github.com/Kims-DeveloperGroup/terminal-text-input.git@3421927c86d129939de66bb1f4d73e03daba48f6",
 ]
 
 [tool.setuptools.packages.find]

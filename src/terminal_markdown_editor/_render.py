@@ -30,7 +30,7 @@ def _decorate(text: str, sgr: int, *, color: bool) -> str:
 
 def editor_frame(
     editor: EditorSession, columns: int, rows: int, *, color: bool,
-    dialog: Dialog | None, native_caret: bool = False,
+    dialog: Dialog | None, native_caret: bool = False, joined_emoji: bool = False,
 ) -> EditorFrame:
     width = max(1, columns - 1)
     if dialog is not None and dialog.kind == "decision":
@@ -59,9 +59,9 @@ def editor_frame(
     if editor.status is not ReplyStatus.COMPLETED:
         status = f"{editor.status.value.replace('_', ' ')} · {status}"
     if dialog is None:
-        body = _writing_area(editor, width, body_height, native_caret=native_caret)
+        body = _writing_area(editor, width, body_height, native_caret=native_caret, joined_emoji=joined_emoji)
     elif dialog.text_input is not None:
-        body = _prompt_view(dialog, width, body_height, native_caret=native_caret)
+        body = _prompt_view(dialog, width, body_height, native_caret=native_caret, joined_emoji=joined_emoji)
     elif dialog.kind == "sources" and not source_picker_fits((columns, rows)):
         body = TextInputView((_clip("Resize to choose sources", width), _clip("Esc cancel", width))[:body_height], None)
     else:
@@ -79,25 +79,33 @@ def editor_frame(
     return EditorFrame("\n".join(frame[:rows]), cursor)
 
 
-def _writing_area(editor: EditorSession, width: int, height: int, *, native_caret: bool) -> TextInputView:
+def _writing_area(
+    editor: EditorSession, width: int, height: int, *, native_caret: bool, joined_emoji: bool,
+) -> TextInputView:
     advice = editor.advice
     if advice is None or width < 78:
-        return editor.buffer.render(width, height, native_caret=native_caret, line_numbers=True)
+        return editor.buffer.render(
+            width, height, native_caret=native_caret, line_numbers=True, joined_emoji=joined_emoji,
+        )
     left_width = max(38, 2 * width // 3)
     right_width = width - left_width - 3
-    left = editor.buffer.render(left_width, height, native_caret=native_caret, line_numbers=True)
+    left = editor.buffer.render(
+        left_width, height, native_caret=native_caret, line_numbers=True, joined_emoji=joined_emoji,
+    )
     right = tuple(islice(_advice_rows(advice, right_width), height))
     result = []
     for index, line in enumerate(left.rows):
-        padding = " " * (left_width - editor_display_width(line, joined_emoji=False))
+        padding = " " * (left_width - editor_display_width(line, joined_emoji=joined_emoji))
         result.append(line + padding + " │ " + (right[index] if index < len(right) else ""))
     return TextInputView(tuple(result), left.cursor)
 
 
-def _prompt_view(dialog: Dialog, width: int, height: int, *, native_caret: bool) -> TextInputView:
+def _prompt_view(
+    dialog: Dialog, width: int, height: int, *, native_caret: bool, joined_emoji: bool,
+) -> TextInputView:
     assert dialog.text_input is not None
     prefix = "> " if width >= 4 else ""
-    field = dialog.text_input.render(width - len(prefix), 1, native_caret=native_caret)
+    field = dialog.text_input.render(width - len(prefix), 1, native_caret=native_caret, joined_emoji=joined_emoji)
     result = [_clip(dialog.title, width)] if height > 1 else []
     cursor = (len(result), field.cursor[1] + len(prefix)) if field.cursor is not None else None
     result.append(prefix + field.rows[0])

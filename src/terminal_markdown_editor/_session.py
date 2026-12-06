@@ -6,6 +6,7 @@ import re
 import unicodedata
 from collections.abc import Iterable
 from dataclasses import replace
+from typing import TYPE_CHECKING
 
 from terminal_text_input import TextInput, document_line_count
 
@@ -27,6 +28,9 @@ from ._contracts import (
 )
 from ._dialog import Dialog, source_picker_fits
 from ._render import EditorFrame, editor_frame
+
+if TYPE_CHECKING:
+    from terminal_text_input import TextInputViewport
 
 
 _HORIZONTAL = {"left", "right", "home", "end", "ctrl_a", "ctrl_e"}
@@ -114,17 +118,34 @@ class EditorSession:
         self._geometry = max(1, columns), max(1, rows)
         return editor_frame(self, *self._geometry, color=color, dialog=self.dialog).text
 
-    def _project_view(self, size: tuple[int, int], *, color: bool) -> tuple[EditorFrame, Dialog | None]:
+    def _project_view(
+        self, size: tuple[int, int], *, color: bool, joined_emoji: bool = False,
+    ) -> tuple[EditorFrame, Dialog | None, tuple[TextInput, TextInputViewport] | None]:
         """Prepare a native frame and its dialog state for an acknowledged paint."""
         columns, rows = size
         dialog = replace(self.dialog) if self.dialog is not None else None
-        frame = editor_frame(self, max(1, columns), max(1, rows), color=color, dialog=dialog, native_caret=True)
-        return frame, dialog
+        field = self.buffer if dialog is None else dialog.text_input
+        initial = field.viewport_state() if field is not None else None
+        try:
+            frame = editor_frame(
+                self, max(1, columns), max(1, rows), color=color,
+                dialog=dialog, native_caret=True, joined_emoji=joined_emoji,
+            )
+            viewport = (field, field.viewport_state()) if field is not None else None
+        finally:
+            if field is not None and initial is not None:
+                field.restore_viewport(initial)
+        return frame, dialog, viewport
 
-    def _accept_view(self, size: tuple[int, int], dialog: Dialog | None) -> None:
+    def _accept_view(
+        self, size: tuple[int, int], dialog: Dialog | None, viewport: tuple[TextInput, TextInputViewport] | None,
+    ) -> None:
         columns, rows = size
         self._geometry = max(1, columns), max(1, rows)
         self.dialog = dialog
+        if viewport is not None:
+            field, state = viewport
+            field.restore_viewport(state)
 
     def handle_event(self, event: str | None) -> EditorEvent | None:
         """Consume one editor input; return only an explicit application event."""

@@ -17,3 +17,7 @@ place the hardware cursor. The cursor is a zero-based row and cell column,
 or `None` when no field is focused. Return `True` after painting. Return
 `False` if the size changed before painting so the editor can render again
 for the current size.
+
+Hosts that display joined emoji as one glyph can also implement
+`editor_joins_emoji()` and return `True` to use the corresponding cell
+coordinates.

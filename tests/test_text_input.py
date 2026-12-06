@@ -82,6 +82,35 @@ def session_with(text: str, *sources: SourceScope) -> EditorSession:
 
 
 class EditorTextInputTests(unittest.TestCase):
+    def test_native_caret_follows_the_hosts_emoji_width_policy(self) -> None:
+        class JoinedEmojiTerminal(CursorTerminal):
+            def editor_joins_emoji(self) -> bool:
+                return True
+
+        events = (
+            "key\tright", "key\tf4", "text\t👩\u200d💻가", "key\thome", "key\tright", None,
+        )
+        for terminal_type, document_cell, prompt_cell in (
+            (CursorTerminal, 7, 6),
+            (JoinedEmojiTerminal, 5, 4),
+        ):
+            terminal = terminal_type(events, (40, 15))
+            run_editor(terminal, session_with("👩\u200d💻가"), Mock())
+            self.assertEqual(terminal.before_read[1].cursor, (1, document_cell))
+            self.assertEqual(terminal.before_read[-1].cursor, (2, prompt_cell))
+
+    def test_rejected_native_frame_preserves_the_existing_document_scroll(self) -> None:
+        session = session_with("\n".join(f"line {number}" for number in range(1, 13)))
+        session.buffer.cursor = session.text.index("line 7")
+        terminal = CursorTerminal((None,), (80, 3))
+        terminal.resize_before_first_paint = (80, 15)
+
+        run_editor(terminal, session, Mock())
+
+        self.assertEqual(len(terminal.attempts), 2)
+        self.assertIn("line 1", terminal.accepted[0].frame.splitlines()[1])
+        self.assertEqual(terminal.accepted[0].cursor, (7, 4))
+
     def test_document_paint_uses_native_caret_and_save_retains_exact_source(self) -> None:
         source = "가나다라\r\n보존"
         edited = "가나마다라\r\n보존"
