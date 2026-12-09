@@ -15,7 +15,7 @@ from terminal_markdown_editor import (
     SourceScope,
     run_editor,
 )
-from terminal_text_input import TextInput
+from terminal_text_input import TextInput, editor_display_width
 
 
 PATH = "manuscript/chapter.md"
@@ -136,11 +136,9 @@ class EditorTextInputTests(unittest.TestCase):
                     [index for index, (before, after) in enumerate(zip(first_rows, middle_rows)) if before != after],
                     [row],
                 )
-                prefix, slot, suffix = middle_rows[row].partition("\u3000")
-                self.assertTrue(prefix.endswith("가나"))
-                self.assertEqual((slot, suffix), ("\u3000", "다라"))
-                self.assertEqual(column, len(prefix) + 2)
-                self.assertIn("가나마\u3000다라", after_edit.frame)
+                self.assertTrue(middle_rows[row].endswith("가나 다라"))
+                self.assertEqual(column, editor_display_width(middle_rows[row].removesuffix(" 다라")))
+                self.assertIn("가나마 다라", after_edit.frame)
                 self.assertNotIn("다", after_edit.frame)
                 host.handle.assert_called_once_with(Save(PATH, REVISION, edited))
                 self.assertEqual((session.text, session.revision, session.dirty), (edited, "new-revision", False))
@@ -166,10 +164,9 @@ class EditorTextInputTests(unittest.TestCase):
         position = insert_frame.cursor
         assert position is not None
         row, column = position
-        prefix, slot, suffix = insert_frame.frame.splitlines()[row].partition("\u3000")
-        self.assertTrue(prefix.endswith("가나"))
-        self.assertEqual((slot, suffix), ("\u3000", "다라"))
-        self.assertEqual(column, len(prefix) + 2)
+        line = insert_frame.frame.splitlines()[row]
+        self.assertTrue(line.endswith("가나 다라"))
+        self.assertEqual(column, editor_display_width(line.removesuffix(" 다라")))
         host.handle.assert_called_once_with(Ask(SPECIALIST, "가나마라", (reference,), "manuscript"))
         self.assertEqual((session.text, session.revision, session.dirty), ("본문", REVISION, False))
 
@@ -188,8 +185,13 @@ class EditorTextInputTests(unittest.TestCase):
 
         run_editor(terminal, session, host)
 
-        invalid_frame, corrected_frame = terminal.before_read[6], terminal.before_read[11]
+        invalid_frame, insert_frame, corrected_frame = (terminal.before_read[index] for index in (6, 9, 11))
         self.assertIn("Enter a range within the 3 saved lines.", invalid_frame.frame)
+        position = insert_frame.cursor
+        assert position is not None
+        row, column = position
+        self.assertEqual(insert_frame.frame.splitlines()[row], "> 2- 4")
+        self.assertEqual(column, 4)
         self.assertIn("2-3", corrected_frame.frame)
         host.handle.assert_called_once_with(Review(SPECIALIST, SourceScope(PATH, 2, 3, REVISION), REVISION))
         self.assertEqual((session.text, session.revision, session.dirty), ("초안\n" + source, REVISION, True))
